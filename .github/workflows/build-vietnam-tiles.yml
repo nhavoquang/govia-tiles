@@ -83,14 +83,14 @@ jobs:
           TITLE="Vietnam Offline Routing Tiles (${{ steps.pkg.outputs.version }})"
           NOTES="Gói dữ liệu tìm đường Valhalla offline toàn quốc Việt Nam (Xe máy & Ô tô). Dung lượng: ~${{ steps.pkg.outputs.size_mb }} MB."
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES"
-            gh release upload "$TAG" \
+          if gh release view "$TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "$TAG" -R "${GITHUB_REPOSITORY}" --title "$TITLE" --notes "$NOTES"
+            gh release upload "$TAG" -R "${GITHUB_REPOSITORY}" \
               "$PWD/release_out/vietnam-valhalla.tar" \
               "$PWD/release_out/manifest.json" \
               --clobber
           else
-            gh release create "$TAG" \
+            gh release create "$TAG" -R "${GITHUB_REPOSITORY}" \
               "$PWD/release_out/vietnam-valhalla.tar" \
               "$PWD/release_out/manifest.json" \
               --title "$TITLE" \
