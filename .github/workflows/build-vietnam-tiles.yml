@@ -16,82 +16,139 @@ permissions:
 jobs:
   build-tiles:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
-      - name: Free disk space on runner
+      - name: Free disk space and install osmium-tool
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool
           df -h
 
       - name: Download Vietnam OSM PBF (Geofabrik)
         run: |
-          mkdir -p "$PWD/custom_files"
+          mkdir -p "$PWD/work" "$PWD/release_out"
           curl -fL --retry 3 --retry-delay 5 \
-            -o "$PWD/custom_files/vietnam-latest.osm.pbf" \
+            -o "$PWD/work/vietnam-latest.osm.pbf" \
             https://download.geofabrik.de/asia/vietnam-latest.osm.pbf
-          ls -lh "$PWD/custom_files/vietnam-latest.osm.pbf"
+          ls -lh "$PWD/work/vietnam-latest.osm.pbf"
 
-      - name: Build Valhalla tile extract (.tar)
-        run: |
-          docker run --rm \
-            -v "$PWD/custom_files:/custom_files" \
-            -e serve_tiles=False \
-            -e use_tiles_ignore_pbf=False \
-            -e force_rebuild=True \
-            -e build_elevation=False \
-            -e build_admins=False \
-            -e build_time_zones=False \
-            -e build_transit=False \
-            -e build_tar=True \
-            -e use_default_speeds_config=False \
-            ghcr.io/gis-ops/docker-valhalla/valhalla:latest
-          ls -lh "$PWD/custom_files/valhalla_tiles.tar"
-
-      - name: Package tile archive and manifest.json
+      - name: Build 3 regional Valhalla tile extracts (North, Central, South)
         id: pkg
         run: |
-          mkdir -p "$PWD/release_out"
-          mv "$PWD/custom_files/valhalla_tiles.tar" "$PWD/release_out/vietnam-valhalla.tar"
+          set -e
+          # Overlapping bounding boxes (minLon,minLat,maxLon,maxLat) so border trips stay inside one region:
+          # north:   19.2 .. 23.6  (Ha Noi, Hai Phong, Quang Ninh, Thanh Hoa...)
+          # central: 11.5 .. 20.0  (Nghe An, Hue, Da Nang, Nha Trang, Da Lat, Tay Nguyen...)
+          # south:    8.3 .. 12.6  (TP.HCM, Binh Duong, Vung Tau, Can Tho, Phu Quoc...)
+          declare -A BBOX
+          BBOX[north]="102.0,19.2,109.6,23.6"
+          BBOX[central]="102.0,11.5,109.6,20.0"
+          BBOX[south]="102.0,8.3,109.6,12.6"
+
+          for REG in north central south; do
+            echo "=== Extracting $REG (${BBOX[$REG]}) ==="
+            DIR="$PWD/work/$REG"
+            mkdir -p "$DIR"
+            osmium extract -b "${BBOX[$REG]}" -s smart \
+              -o "$DIR/${REG}.osm.pbf" \
+              "$PWD/work/vietnam-latest.osm.pbf"
+            ls -lh "$DIR/${REG}.osm.pbf"
+
+            echo "=== Building Valhalla tar for $REG ==="
+            docker run --rm \
+              -v "$DIR:/custom_files" \
+              -e serve_tiles=False \
+              -e use_tiles_ignore_pbf=False \
+              -e force_rebuild=True \
+              -e build_elevation=False \
+              -e build_admins=False \
+              -e build_time_zones=False \
+              -e build_transit=False \
+              -e build_tar=True \
+              -e use_default_speeds_config=False \
+              ghcr.io/gis-ops/docker-valhalla/valhalla:latest
+
+            mv "$DIR/valhalla_tiles.tar" "$PWD/release_out/vietnam-${REG}.tar"
+            rm -rf "$DIR"
+            ls -lh "$PWD/release_out/vietnam-${REG}.tar"
+          done
+
           VERSION=$(date -u +"%Y.%m.%d")
           UPDATED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-          SIZE_BYTES=$(stat -c%s "$PWD/release_out/vietnam-valhalla.tar")
-          SHA256=$(sha256sum "$PWD/release_out/vietnam-valhalla.tar" | awk '{print $1}')
           TAG="offline-tiles-latest"
-          DOWNLOAD_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/vietnam-valhalla.tar"
+          BASE="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+
+          NORTH_SZ=$(stat -c%s "$PWD/release_out/vietnam-north.tar")
+          CENTRAL_SZ=$(stat -c%s "$PWD/release_out/vietnam-central.tar")
+          SOUTH_SZ=$(stat -c%s "$PWD/release_out/vietnam-south.tar")
 
           cat > "$PWD/release_out/manifest.json" <<EOF
           {
-            "id": "vietnam",
-            "name": "Việt Nam (Toàn quốc)",
             "version": "${VERSION}",
             "updatedAt": "${UPDATED_AT}",
-            "sizeBytes": ${SIZE_BYTES},
-            "sha256": "${SHA256}",
-            "url": "${DOWNLOAD_URL}"
+            "regions": [
+              {
+                "id": "north",
+                "name": "Miền Bắc",
+                "subtitle": "Hà Nội, Hải Phòng, Quảng Ninh, Thanh Hóa…",
+                "minLat": 19.2,
+                "maxLat": 23.6,
+                "minLon": 102.0,
+                "maxLon": 109.6,
+                "sizeBytes": ${NORTH_SZ},
+                "url": "${BASE}/vietnam-north.tar"
+              },
+              {
+                "id": "central",
+                "name": "Miền Trung & Tây Nguyên",
+                "subtitle": "Đà Nẵng, Huế, Nha Trang, Đà Lạt…",
+                "minLat": 11.5,
+                "maxLat": 20.0,
+                "minLon": 102.0,
+                "maxLon": 109.6,
+                "sizeBytes": ${CENTRAL_SZ},
+                "url": "${BASE}/vietnam-central.tar"
+              },
+              {
+                "id": "south",
+                "name": "Miền Nam",
+                "subtitle": "TP.HCM, Bình Dương, Vũng Tàu, Cần Thơ…",
+                "minLat": 8.3,
+                "maxLat": 12.6,
+                "minLon": 102.0,
+                "maxLon": 109.6,
+                "sizeBytes": ${SOUTH_SZ},
+                "url": "${BASE}/vietnam-south.tar"
+              }
+            ]
           }
           EOF
 
           cat "$PWD/release_out/manifest.json"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "size_mb=$((SIZE_BYTES / 1048576))" >> "$GITHUB_OUTPUT"
 
       - name: Publish to GitHub Release (offline-tiles-latest)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="offline-tiles-latest"
-          TITLE="Vietnam Offline Routing Tiles (${{ steps.pkg.outputs.version }})"
-          NOTES="Gói dữ liệu tìm đường Valhalla offline toàn quốc Việt Nam (Xe máy & Ô tô). Dung lượng: ~${{ steps.pkg.outputs.size_mb }} MB."
+          TITLE="Vietnam Offline Routing Tiles - 3 Regions (${{ steps.pkg.outputs.version }})"
+          NOTES="Bản đồ tìm đường ngoại tuyến chia 3 miền Bắc / Trung / Nam (hỗ trợ Xe máy & Ô tô)."
 
           if gh release view "$TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release edit "$TAG" -R "${GITHUB_REPOSITORY}" --title "$TITLE" --notes "$NOTES"
             gh release upload "$TAG" -R "${GITHUB_REPOSITORY}" \
-              "$PWD/release_out/vietnam-valhalla.tar" \
+              "$PWD/release_out/vietnam-north.tar" \
+              "$PWD/release_out/vietnam-central.tar" \
+              "$PWD/release_out/vietnam-south.tar" \
               "$PWD/release_out/manifest.json" \
               --clobber
           else
             gh release create "$TAG" -R "${GITHUB_REPOSITORY}" \
-              "$PWD/release_out/vietnam-valhalla.tar" \
+              "$PWD/release_out/vietnam-north.tar" \
+              "$PWD/release_out/vietnam-central.tar" \
+              "$PWD/release_out/vietnam-south.tar" \
               "$PWD/release_out/manifest.json" \
               --title "$TITLE" \
               --notes "$NOTES"
