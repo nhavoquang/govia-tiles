@@ -69,8 +69,9 @@ jobs:
               -e use_default_speeds_config=False \
               ghcr.io/gis-ops/docker-valhalla/valhalla:latest
 
-            mv "$DIR/valhalla_tiles.tar" "$PWD/release_out/vietnam-${REG}.tar"
-            rm -rf "$DIR"
+            sudo mv "$DIR/valhalla_tiles.tar" "$PWD/release_out/vietnam-${REG}.tar"
+            sudo chown "$(id -u):$(id -g)" "$PWD/release_out/vietnam-${REG}.tar"
+            sudo rm -rf "$DIR"
             ls -lh "$PWD/release_out/vietnam-${REG}.tar"
           done
 
