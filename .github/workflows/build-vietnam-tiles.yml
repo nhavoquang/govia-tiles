@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/build-vietnam-tiles.yml'
+      - 'scripts/build_places.py'
   workflow_dispatch:
   schedule:
     # Rebuild Vietnam routing tiles every 3 months (1st of Jan/Apr/Jul/Oct at 03:00 UTC)
@@ -18,6 +19,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Free disk space and install osmium-tool
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
@@ -32,6 +39,15 @@ jobs:
             -o "$PWD/work/vietnam-latest.osm.pbf" \
             https://download.geofabrik.de/asia/vietnam-latest.osm.pbf
           ls -lh "$PWD/work/vietnam-latest.osm.pbf"
+
+      - name: Build 3 regional place-search files (Overture Maps places)
+        run: |
+          set -e
+          mkdir -p "$PWD/release_out"
+          python -m pip install --quiet duckdb
+          python scripts/build_places.py "$PWD/release_out"
+          ls -lh "$PWD/release_out"/places-*.sqlite
+          cat "$PWD/release_out/places-summary.json"
 
       - name: Build 3 regional Valhalla tile extracts (North, Central, South)
         id: pkg
@@ -83,11 +99,17 @@ jobs:
           NORTH_SZ=$(stat -c%s "$PWD/release_out/vietnam-north.tar")
           CENTRAL_SZ=$(stat -c%s "$PWD/release_out/vietnam-central.tar")
           SOUTH_SZ=$(stat -c%s "$PWD/release_out/vietnam-south.tar")
+          NORTH_P=$(stat -c%s "$PWD/release_out/places-north.sqlite")
+          CENTRAL_P=$(stat -c%s "$PWD/release_out/places-central.sqlite")
+          SOUTH_P=$(stat -c%s "$PWD/release_out/places-south.sqlite")
+          PLACES_RELEASE=$(python3 -c "import json;print(json.load(open('$PWD/release_out/places-summary.json'))['release'])")
 
           cat > "$PWD/release_out/manifest.json" <<EOF
           {
             "version": "${VERSION}",
             "updatedAt": "${UPDATED_AT}",
+            "placesRelease": "${PLACES_RELEASE}",
+            "placesAttribution": "Địa điểm: © Overture Maps Foundation (Meta, Microsoft, Foursquare, AllThePlaces…), CDLA-Permissive-2.0 / Apache-2.0 / CC0",
             "regions": [
               {
                 "id": "north",
@@ -98,7 +120,9 @@ jobs:
                 "minLon": 102.0,
                 "maxLon": 109.6,
                 "sizeBytes": ${NORTH_SZ},
-                "url": "${BASE}/vietnam-north.tar"
+                "url": "${BASE}/vietnam-north.tar",
+                "placesUrl": "${BASE}/places-north.sqlite",
+                "placesSizeBytes": ${NORTH_P}
               },
               {
                 "id": "central",
@@ -109,7 +133,9 @@ jobs:
                 "minLon": 102.0,
                 "maxLon": 109.6,
                 "sizeBytes": ${CENTRAL_SZ},
-                "url": "${BASE}/vietnam-central.tar"
+                "url": "${BASE}/vietnam-central.tar",
+                "placesUrl": "${BASE}/places-central.sqlite",
+                "placesSizeBytes": ${CENTRAL_P}
               },
               {
                 "id": "south",
@@ -120,7 +146,9 @@ jobs:
                 "minLon": 102.0,
                 "maxLon": 109.6,
                 "sizeBytes": ${SOUTH_SZ},
-                "url": "${BASE}/vietnam-south.tar"
+                "url": "${BASE}/vietnam-south.tar",
+                "placesUrl": "${BASE}/places-south.sqlite",
+                "placesSizeBytes": ${SOUTH_P}
               }
             ]
           }
@@ -135,7 +163,7 @@ jobs:
         run: |
           TAG="offline-tiles-latest"
           TITLE="Vietnam Offline Routing Tiles - 3 Regions (${{ steps.pkg.outputs.version }})"
-          NOTES="Bản đồ tìm đường ngoại tuyến chia 3 miền Bắc / Trung / Nam (hỗ trợ Xe máy & Ô tô)."
+          NOTES="Bản đồ tìm đường ngoại tuyến chia 3 miền Bắc / Trung / Nam (hỗ trợ Xe máy & Ô tô), kèm dữ liệu tìm địa điểm (Overture Maps)."
 
           if gh release view "$TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release edit "$TAG" -R "${GITHUB_REPOSITORY}" --title "$TITLE" --notes "$NOTES"
@@ -143,6 +171,7 @@ jobs:
               "$PWD/release_out/vietnam-north.tar" \
               "$PWD/release_out/vietnam-central.tar" \
               "$PWD/release_out/vietnam-south.tar" \
+              "$PWD/release_out"/places-*.sqlite \
               "$PWD/release_out/manifest.json" \
               --clobber
           else
@@ -150,6 +179,7 @@ jobs:
               "$PWD/release_out/vietnam-north.tar" \
               "$PWD/release_out/vietnam-central.tar" \
               "$PWD/release_out/vietnam-south.tar" \
+              "$PWD/release_out"/places-*.sqlite \
               "$PWD/release_out/manifest.json" \
               --title "$TITLE" \
               --notes "$NOTES"
