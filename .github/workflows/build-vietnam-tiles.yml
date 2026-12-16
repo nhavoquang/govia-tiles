@@ -6,6 +6,10 @@ on:
     paths:
       - '.github/workflows/build-vietnam-tiles.yml'
       - 'scripts/build_places.py'
+      - 'scripts/build_provinces.py'
+      - 'scripts/build_addresses.py'
+      - 'scripts/provinces.py'
+      - 'data/provinces.geojson'
   workflow_dispatch:
   schedule:
     # Rebuild Vietnam routing tiles every 3 months (1st of Jan/Apr/Jul/Oct at 03:00 UTC)
@@ -17,7 +21,7 @@ permissions:
 jobs:
   build-tiles:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
 
@@ -184,3 +188,59 @@ jobs:
               --title "$TITLE" \
               --notes "$NOTES"
           fi
+
+      # Everything above stays as it was: installed versions of the apps download the 3 regions.
+      # Below: one pack per province/city, cut from a single build of the whole country (scripts/build_provinces.py).
+      - name: Build whole-country tiles and cut them into province packs
+        id: provinces
+        run: |
+          set -e
+          rm -f "$PWD/release_out"/vietnam-*.tar
+          DIR="$PWD/work/country"
+          mkdir -p "$DIR"
+          mv "$PWD/work/vietnam-latest.osm.pbf" "$DIR/"
+          docker run --rm \
+            -v "$DIR:/custom_files" \
+            -e serve_tiles=False \
+            -e use_tiles_ignore_pbf=False \
+            -e force_rebuild=True \
+            -e build_elevation=False \
+            -e build_admins=False \
+            -e build_time_zones=False \
+            -e build_transit=False \
+            -e build_tar=True \
+            -e use_default_speeds_config=False \
+            ghcr.io/gis-ops/docker-valhalla/valhalla:latest
+          sudo chown -R "$(id -u):$(id -g)" "$DIR"
+
+          # The run number keeps two builds of one day apart: their tiles must never be mixed on a phone.
+          VERSION="$(date -u +%Y.%m.%d).${GITHUB_RUN_NUMBER}"
+          TAG="provinces-${VERSION}"
+          python -m pip install --quiet numpy shapely osmium
+          python scripts/build_provinces.py "$DIR/valhalla_tiles.tar" "$PWD/provinces_out" \
+            --version "$VERSION" \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" \
+            --places-dir "$PWD/release_out" \
+            --osm "$DIR/vietnam-latest.osm.pbf"
+          test "$(ls "$PWD/provinces_out"/*.tar | wc -l)" -eq 35
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      # Each build gets its own release, and the catalogue moves to it only when every pack is there. The two builds
+      # before it stay, so a phone that has one of them can still add a province to it.
+      - name: Publish province packs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.provinces.outputs.tag }}
+        run: |
+          set -e
+          gh release view "$TAG" -R "${GITHUB_REPOSITORY}" >/dev/null 2>&1 || \
+            gh release create "$TAG" -R "${GITHUB_REPOSITORY}" --latest=false \
+              --title "Vietnam Offline Packs - 34 provinces (${{ steps.provinces.outputs.version }})" \
+              --notes "Gói bản đồ ngoại tuyến theo 34 tỉnh/thành và gói đường chính cả nước. App đọc danh mục provinces.json ở bản phát hành offline-tiles-latest."
+          gh release upload "$TAG" -R "${GITHUB_REPOSITORY}" "$PWD/provinces_out"/*.tar --clobber
+          gh release upload offline-tiles-latest -R "${GITHUB_REPOSITORY}" "$PWD/provinces_out/provinces.json" --clobber
+
+          gh release list -R "${GITHUB_REPOSITORY}" --limit 100 --json tagName,createdAt \
+              --jq '[.[] | select(.tagName | startswith("provinces-"))] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' |
+            while read -r OLD; do gh release delete "$OLD" -R "${GITHUB_REPOSITORY}" --yes --cleanup-tag; done
